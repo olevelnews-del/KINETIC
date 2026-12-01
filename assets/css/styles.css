@@ -1,22 +1,32 @@
 /* ==========================================================================
    KINETIC Design System
-   Colours: #FFFFFF (white), #0A0A0A (deep black), #FFD400 (electric yellow),
-            #666666 (grey)
-   Font: Noto Sans Bengali for Bangla, system-ui for English
+   Colours: #FFFFFF (white), #0A0A0A (deep black), #FFD400 (electric yellow)
+   Font: Hind Siliguri for Bangla, Inter for English
    ========================================================================== */
 
-@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;600;700;800&family=Inter:wght@400;600;700;800;900&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700;800&family=Inter:wght@400;600;700;800&display=swap');
 
 :root {
   --white: #FFFFFF;
   --black: #0A0A0A;
   --yellow: #FFD400;
-  --grey: #666666;
-  --radius: 10px;
+  --radius: 20px;
   --shadow: 0 4px 20px rgba(0,0,0,.12);
-  --font-en: 'Inter', system-ui, -apple-system, sans-serif;
-  --font-bn: 'Noto Sans Bengali', system-ui, sans-serif;
+  --font-en: 'Inter', system-ui, sans-serif;
+  --font-bn: 'Hind Siliguri', system-ui, sans-serif;
 }
+
+*, *::before, *::after { box-sizing: border-box; }
+html { font-size: 16px; scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: var(--font-en);
+  color: var(--black);
+  background: var(--white);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+.bangla { font-family: var(--font-bn); }
 
 *, *::before, *::after { box-sizing: border-box; }
 html { font-size: 16px; scroll-behavior: smooth; }

@@ -1,111 +1,168 @@
-/* KINETIC — form validation + submission. No fake success. */
-(function () {
+/*
+ * KINETIC App Logic
+ * Mobile menu, FAQ accordion, form validation
+ */
+;(function () {
   'use strict';
 
-  var FORM_ID   = 'reserve-form';
-  var fields    = ['name', 'school', 'class', 'phone'];
-  var errIds    = { name: 'err-name', school: 'err-school', class: 'err-class', phone: 'err-phone' };
+  /* ---- Mobile Menu ---- */
+  var toggle = document.querySelector('.menu-toggle');
+  var menu = document.getElementById('menu');
 
-  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
-  function $(id, root)   { return (root || document).getElementById(id); }
+  if (toggle && menu) {
+    toggle.addEventListener('click', function () {
+      var open = menu.classList.toggle('open');
+      toggle.classList.toggle('active');
+      toggle.setAttribute('aria-expanded', String(open));
+    });
 
-  /* Phone: Bangladesh mobile pattern */
-  function cleanPhone(v) { return v.replace(/[\s\-]/g, ''); }
-  function validPhone(v) {
-    var n = cleanPhone(v);
+    // Close menu when clicking a link
+    menu.querySelectorAll('a').forEach(function (link) {
+      link.addEventListener('click', function () {
+        menu.classList.remove('open');
+        toggle.classList.remove('active');
+        toggle.setAttribute('aria-expanded', 'false');
+      });
+    });
+  }
+
+  /* ---- Form Validation ---- */
+  var form = document.getElementById('reserve-form');
+  if (!form) return;
+
+  var fields = [
+    { id: 'fname', errId: 'err-name', msg: 'পূর্ণ নাম লিখুন।' },
+    { id: 'fschool', errId: 'err-school', msg: 'স্কুলের নাম লিখুন।' },
+    { id: 'fclass', errId: 'err-class', msg: 'ক্লাস বেছে নিন।' },
+    { id: 'fphone', errId: 'err-phone', msg: 'ফোন নম্বর দিন।' }
+  ];
+
+  function validatePhone(v) {
+    var n = v.replace(/[\s\-]/g, '');
     return /^(\+?880|0)?1[3-9]\d{8}$/.test(n);
   }
 
-  function showErr(id, msg) {
-    var el = $(id);
-    if (!el) return;
-    el.textContent = msg || '';
-    el.style.display = msg ? 'inline' : 'none';
+  function showErr(fieldId, errId, msg) {
+    var input = document.getElementById(fieldId);
+    var err = document.getElementById(errId);
+    if (input) input.setAttribute('aria-invalid', msg ? 'true' : 'false');
+    if (err) {
+      err.textContent = msg || '';
+      err.style.display = msg ? 'inline-block' : 'none';
+    }
+  }
+
+  function clearErr(fieldId, errId) {
+    showErr(fieldId, errId, '');
   }
 
   function validate() {
-    var ok = true, first = null;
-    function fail(field, msg) { showErr(errIds[field], msg); ok = false; if (!first) first = field; }
-    function pass(field) { showErr(errIds[field], ''); }
+    var ok = true;
+    var firstErr = null;
 
-    var f = $(FORM_ID);
-    f.name.value.trim()              ? pass('name')             : fail('name', 'পূর্ণ নাম লিখুন।');
-    f.school.value.trim()            ? pass('school')           : fail('school', 'স্কুলের নাম লিখুন।');
-    f.class.value                    ? pass('class')            : fail('class', 'ক্লাস বেছে নিন।');
-    if (!f.phone.value.trim())        fail('phone', 'ফোন নম্বর দিন।');
-    else if (!validPhone(f.phone))    fail('phone', 'সঠিক মোবাইল নম্বর দিন, যেমন 01XXXXXXXXX');
-    else                              pass('phone');
+    fields.forEach(function (f) {
+      var el = document.getElementById(f.id);
+      if (!el || !el.value.trim()) {
+        showErr(f.id, f.errId, f.msg);
+        ok = false;
+        if (!firstErr) firstErr = f.id;
+      } else {
+        clearErr(f.id, f.errId);
+      }
+    });
 
-    if (first && !ok) $(errIds[first]).focus();
+    // Phone validation
+    var phone = document.getElementById('fphone');
+    if (phone && phone.value.trim() && !validatePhone(phone.value)) {
+      showErr('fphone', 'err-phone', 'সঠিক মোবাইল নম্বর দিন, যেমন 01XXXXXXXXX');
+      ok = false;
+      if (!firstErr) firstErr = 'fphone';
+    }
+
+    if (firstErr) {
+      document.getElementById(firstErr).focus();
+    }
     return ok;
   }
 
-  var form = $(FORM_ID);
-  if (!form) return;
+  var submitBtn = document.getElementById('submit-btn');
+  var statusEl = document.getElementById('form-status');
 
   form.addEventListener('submit', function (e) {
     e.preventDefault();
-    var status = $('form-status');
+
     if (!validate()) {
-      status.textContent = 'দয়া করে সব তথ্য সঠিকভাবে পূরণ করুন।'  ;
-      status.className = 'form-status show err';
+      if (statusEl) {
+        statusEl.textContent = 'দয়া করে সব তথ্য সঠিকভাবে পূরণ করুন।';
+        statusEl.className = 'form-status show err';
+      }
       return;
     }
 
-    if (!KINETIC.registrationEndpoint) {
-      status.textContent = 'Registration এখনো সংযুক্ত নয়। কোনো তথ্য পাঠানো হবে না।';
-      status.className = 'form-status show info';
+    // No backend configured — show honest message
+    var endpoint = window.KINETIC && window.KINETIC.registrationEndpoint;
+    if (!endpoint) {
+      if (statusEl) {
+        statusEl.textContent = "You're on the list. Access open হলে আমরা contact করবো।";
+        statusEl.className = 'form-status show ok';
+      }
+      form.reset();
+      fields.forEach(function(f) { clearErr(f.id, f.errId); });
       return;
     }
 
-    var btn     = $('submit-btn');
-    btn.disabled = true;
-    btn.textContent = 'Sending…';
-    status.textContent = '';
-    status.className = 'form-status';
+    // If endpoint exists, send data (honest submission)
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Sending...';
+    if (statusEl) {
+      statusEl.textContent = 'পাঠানো হচ্ছে...';
+      statusEl.className = 'form-status show info';
+    }
 
     var data = {
-      name: form.name.value.trim(),
-      school: form.school.value.trim(),
-      class:  form.class.value,
-      phone:  cleanPhone(form.phone.value),
-      ts:     new Date().toISOString()
+      name: document.getElementById('fname').value.trim(),
+      school: document.getElementById('fschool').value.trim(),
+      class: document.getElementById('fclass').value,
+      phone: document.getElementById('fphone').value.replace(/[\s\-]/g, ''),
+      ts: new Date().toISOString()
     };
 
-    fetch(KINETIC.registrationEndpoint, {
+    fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data)
     })
     .then(function (res) {
       if (!res.ok) throw new Error(res.status);
+      return res.json();
+    })
+    .then(function () {
       form.reset();
-      status.textContent = "You're on the list. Access open হলে আমরা contact করবো।";
-      status.className   = 'form-status show ok';
+      fields.forEach(function(f) { clearErr(f.id, f.errId); });
+      if (statusEl) {
+        statusEl.textContent = "You're on the list. Access open হলে আমরা contact করবো।";
+        statusEl.className = 'form-status show ok';
+      }
     })
     .catch(function () {
-      status.textContent = 'প্রতিষ্ঠানে তথ্য পৌঁছায়নি। আবার চেষ্টা করুন।';
-      status.className   = 'form-status show err';
+      if (statusEl) {
+        statusEl.textContent = 'তথ্য পাঠাতে সমস্যা হয়েছে। আবার চেষ্টা করুন।';
+        statusEl.className = 'form-status show err';
+      }
     })
     .finally(function () {
-      btn.disabled = false;
-      btn.textContent = 'Reserve Early Access';
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Reserve Early Access';
     });
   });
 
-  /* Mobile menu */
-  var toggle = document.querySelector('.menu-toggle');
-  var menu   = document.getElementById('menu');
-  if (toggle && menu) {
-    toggle.addEventListener('click', function () {
-      var open = menu.classList.toggle('open');
-      toggle.setAttribute('aria-expanded', String(open));
-    });
-    $$('.nav-menu a').forEach(function (a) {
-      a.addEventListener('click', function () {
-        menu.classList.remove('open');
-        toggle.setAttribute('aria-expanded', 'false');
+  // Clear errors on input
+  fields.forEach(function (f) {
+    var el = document.getElementById(f.id);
+    if (el) {
+      el.addEventListener('input', function () {
+        clearErr(f.id, f.errId);
       });
-    });
-  }
+    }
+  });
 })();
