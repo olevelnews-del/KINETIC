@@ -1,25 +1,51 @@
 /*
- * KINETIC Simulations — DISPLAY LAYER ONLY.
- * All physics is computed in Python (assets/py/kinetic_physics.py), run in-browser via Pyodide.
- * This file owns sliders, buttons, text updates, and canvas drawing.
+ * KINETIC Simulations — Pure JavaScript physics engine.
+ * No Pyodide. No external dependencies. Fast on Bangladesh mobile.
  *
- * Card layout (top → bottom):
- *   heading + chapter
- *   formula box (always visible above simulation)
- *   controls (sliders below formula)
- *   canvas (below controls)
- *   live readout + message
- *   toolbar (Play / Pause / Reset)
- *   small note label
+ * Physics formulas match assets/py/kinetic_physics.py exactly:
+ *   Work:       W = F × S × cos(θ)
+ *   Incline:    a = g(sinθ − μcosθ), g = 9.8 m/s²
+ *   Projectile: R = v² sin2θ / g, x=vx·t, y=vy·t−½g·t²
  */
 ;(function () {
   'use strict';
 
-  var PYODIDE_URL = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js';
-  var PYODIDE_BASE = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/';
-  var COL = { black:'#0A0A0A', white:'#FFFFFF', yellow:'#FFD400', grey:'#666666' };
+  var COL = { black:'#0A0A0A', white:'#FFFFFF', yellow:'#FFD400', grey:'#666666', dark:'#1A1A1A' };
+  var G = 9.8;
+  var WORK_MASS = 5.0;
 
-  /* Configuration for each simulation card */
+  function rad(d) { return d * Math.PI / 180; }
+  function deg(r) { return r * 180 / Math.PI; }
+
+  /* ---- Physics functions (match Python kinetic_physics.py exactly) ---- */
+  function workPhysics(F, S, theta) {
+    var cosT = Math.cos(rad(theta));
+    var Fh = F * cosT;
+    var W = F * S * cosT;
+    var acc = Math.abs(Fh) > 1e-9 ? Math.abs(Fh) / WORK_MASS : 0;
+    return { Fh: Fh, W: W, acc: acc, done: false };
+  }
+
+  function inclinePhysics(theta, mu) {
+    var a = G * (Math.sin(rad(theta)) - mu * Math.cos(rad(theta)));
+    var moving = a > 1e-6;
+    return { a: a, moving: moving };
+  }
+
+  function projectilePhysics(v, theta, t) {
+    var th = rad(theta);
+    var vx = v * Math.cos(th);
+    var vy0 = v * Math.sin(th);
+    var R = (v * v * Math.sin(2 * th)) / G;
+    var H = (vy0 * vy0) / (2 * G);
+    var T = 2 * vy0 / G;
+    var tc = Math.min(Math.max(t, 0), T);
+    var x = vx * tc;
+    var y = Math.max(vy0 * tc - 0.5 * G * tc * tc, 0);
+    return { x: x, y: y, R: R, H: H, T: T, done: tc >= T, tc: tc };
+  }
+
+  /* ---- Simulation configs ---- */
   var SIMS = [
     { id:'sim-1', kind:'work', title:'Work — কাজ',
       chapter:'Work, Energy & Power | কাজ, শক্তি ও ক্ষমতা',
@@ -27,202 +53,191 @@
       defaults:{F:50, S:10, theta:30},
       ranges:[
         {key:'F',   min:0, max:100, step:1, unit:'N',    label:'F = Force'},
-        {key:'S',   min:0, max:20,  step:0.5,unit:'m',   label:'S = Distance'},
-        {key:'theta',min:0,max:90,  step:1, unit:'°',     label:'θ = Angle'}
+        {key:'S',   min:0, max:20, step:0.5,unit:'m',   label:'S = Distance'},
+        {key:'theta',min:0,max:90, step:1, unit:'°',     label:'θ = Angle'}
       ]},
     { id:'sim-2', kind:'incline', title:'Inclined Plane — নততল',
       chapter:'Motion & Force',
       formula:'a = g(sinθ − μcosθ), g = 9.8 m/s²',
       defaults:{theta:30, m:5, mu:0.2},
       ranges:[
-        {key:'theta', min:10, max:60,  step:1, unit:'°',       label:'θ = Angle'},
-        {key:'m',     min:1,  max:10,  step:0.5,unit:'kg',     label:'m = Mass'},
-        {key:'mu',    min:0,  max:0.5, step:0.01,unit:'',      label:'μ = Friction'}
+        {key:'theta', min:10, max:60, step:1, unit:'°',       label:'θ = Angle'},
+        {key:'m',     min:1, max:10, step:0.5,unit:'kg',     label:'m = Mass'},
+        {key:'mu',    min:0, max:0.5,step:0.01,unit:'',      label:'μ = Friction'}
       ]},
-    { id:'sim-3', kind:'projectile', title:'Projectile — প্রাস',
+    { id:'sim-3', kind:'projectile', title:'Projectile — প্রক্ষিপ্ত',
       chapter:'Motion',
       formula:'R = v² × sin2θ / g, g = 9.8 m/s²',
       defaults:{v:20, theta:45},
       ranges:[
-        {key:'v',     min:5,  max:30, step:1, unit:'m/s', label:'v = Initial Velocity'},
+        {key:'v',     min:5, max:30, step:1, unit:'m/s', label:'v = Initial Velocity'},
         {key:'theta', min:15, max:75, step:1, unit:'°',   label:'θ = Angle'}
       ]}
   ];
 
-  var DPR = typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1;
-  var pyPromise = null;
-  var engine = null;
-
-  function loadEngine() {
-    if (!pyPromise) {
-      pyPromise = new Promise(function (resolve, reject) {
-        var s = document.createElement('script');
-        s.src = PYODIDE_URL;
-        s.onload = function () {
-          loadPyodide({indexURL: PYODIDE_BASE}).then(function (py) {
-            return fetch('assets/py/kinetic_physics.py')
-              .then(function (r) { if (!r.ok) throw new Error('status ' + r.status); return r.text(); })
-              .then(function (src) {
-                py.FS.writeFile('kinetic_physics.py', src);
-                return py.runPythonAsync("import sys\nsys.path.insert(0, '.')\nimport kinetic_physics");
-              })
-              .then(function () { resolve(py.pyimport('kinetic_physics')); });
-          }).catch(reject);
-        };
-        s.onerror = function () { reject(new Error('Could not load Pyodide CDN')); };
-        document.head.appendChild(s);
-      });
-    }
-    return pyPromise.then(function (mod) { engine = mod; return mod; });
-  }
-
-  /* Fit canvas to CSS size and return ctx + w + h */
-  function fit(canvas) {
-    var dpr = DPR;
+  /* ---- Canvas helpers ---- */
+  function fitCanvas(canvas) {
+    var dpr = window.devicePixelRatio || 1;
     var w = canvas.clientWidth, h = canvas.clientHeight;
-    if (canvas.width  !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-      canvas.width  = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
+    if (canvas.width !== Math.round(w*dpr) || canvas.height !== Math.round(h*dpr)) {
+      canvas.width = Math.round(w*dpr);
+      canvas.height = Math.round(h*dpr);
     }
     var ctx = canvas.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-    return {ctx: ctx, w: w, h: h};
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.clearRect(0,0,w,h);
+    return {ctx:ctx, w:w, h:h};
   }
 
-  /* ---- Drawing helpers -------------------------------------------------- */
   function drawGround(ctx, w, y) {
     ctx.strokeStyle = COL.grey; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-  }
-  function arrow(ctx, x, y, len) {
-    if (len < 2) return;
-    var sign = len > 0 ? 1 : -1;
-    var ex = x + len;
-    ctx.strokeStyle = COL.white; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(ex, y); ctx.stroke();
-    ctx.fillStyle = COL.white;
-    ctx.beginPath(); ctx.moveTo(ex, y); ctx.lineTo(ex - 8*sign, y - 6); ctx.lineTo(ex - 8*sign, y + 6);
-    ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(w,y); ctx.stroke();
   }
 
-  /* ---- Draw Work -------------------------------------------------------- */
-  function drawWork(ctx, w, h, params, info) {
+  function arrow(ctx, x, y, len) {
+    if (len < 3) return;
+    var ex = x + len;
+    ctx.strokeStyle = COL.white; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(ex,y); ctx.stroke();
+    ctx.fillStyle = COL.white;
+    ctx.beginPath(); ctx.moveTo(ex,y); ctx.lineTo(ex-8,y-6); ctx.lineTo(ex-8,y+6); ctx.closePath(); ctx.fill();
+  }
+
+  /* ---- DRAW FUNCTIONS ---- */
+
+  /* Sim 1: Work — block pulled along horizontal surface */
+  function drawWork(ctx, w, h, p, st) {
     var ground = h * 0.78, x0 = w * 0.06;
-    var scale = Math.min((w * 0.88) / 20, (h * 0.55) / 1);   // fits 0-20m
-    var bs = Math.max(w * 0.065, 20);                          // block size
+    var scale = Math.min((w * 0.85) / 20, h * 0.5);
+    var bs = Math.max(w * 0.06, 22);
+    var phys = workPhysics(p.F, p.S, p.theta);
 
     drawGround(ctx, w, ground);
 
-    /* distance marks */
-    ctx.fillStyle = COL.grey; ctx.font = '11px system-ui, sans-serif';
+    /* distance markers */
+    ctx.fillStyle = COL.grey; ctx.font = '11px system-ui,sans-serif';
     for (var m = 0; m <= 20; m += 5) {
       var X = x0 + m * scale;
       if (X > w + 5) break;
-      ctx.fillText(m + 'm', X - 8, ground + 16);
-      ctx.fillRect(X - 0.5, ground - 4, 1, 4);
+      ctx.fillText(m+'m', X-8, ground+18);
+      ctx.fillRect(X-0.5, ground-4, 1, 8);
     }
 
-    /* target position (dashed) */
-    var xs = x0 + params.S * scale;
-    ctx.setLineDash([5, 4]); ctx.strokeStyle = COL.yellow; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(xs, ground - bs * 2.5); ctx.lineTo(xs, ground); ctx.stroke();
+    /* target marker */
+    var xs = x0 + p.S * scale;
+    ctx.setLineDash([5,4]); ctx.strokeStyle = COL.yellow; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(xs, ground-bs*2.5); ctx.lineTo(xs, ground); ctx.stroke();
     ctx.setLineDash([]);
 
-    /* block at current x */
-    var bx = x0 + (info.x || 0) * scale;
-    bx = Math.min(bx + bs, xs + 2);                          // never goes past target edge
+    /* motion trail */
+    if (st.trail && st.trail.length > 1) {
+      ctx.strokeStyle = 'rgba(255,212,0,0.3)'; ctx.lineWidth = 4;
+      ctx.beginPath();
+      st.trail.forEach(function(pt,i){
+        if(i===0) ctx.moveTo(x0+pt*scale, ground-bs);
+        else ctx.lineTo(x0+pt*scale, ground-bs);
+      });
+      ctx.stroke();
+    }
+
+    /* block position - clamp to range */
+    var bx_raw = x0 + Math.min(st.x || 0, p.S) * scale;
+    var bx = Math.min(bx_raw + bs/2, xs) - bs/2;
     ctx.fillStyle = COL.yellow;
-    ctx.fillRect(bx, ground - bs, bs, bs);
+    ctx.fillRect(bx, ground-bs, bs, bs);
 
-    /* force arrow on top of block */
-    var fhMag = info.Fh || 0;
-    arrow(ctx, bx + bs/2, ground - bs - 10, fhMag * 0.12);
+    /* force arrow */
+    arrow(ctx, bx+bs/2, ground-bs-12, phys.Fh * 0.15);
 
-    /* status message */
-    if (info.msg) {
-      ctx.fillStyle = COL.yellow; ctx.font = 'bold 12px system-ui, sans-serif';
-      ctx.fillText(info.msg, 10, 22);
+    /* no-motion message */
+    if (!phys.moving && p.S > 0 && p.F > 0) {
+      ctx.fillStyle = COL.yellow; ctx.font = 'bold 13px system-ui';
+      ctx.fillText('Horizontal force শূন্য, block নড়ে না', 12, 24);
     }
   }
 
-  /* ---- Draw Inclined Plane ------------------------------------------------ */
-  function drawIncline(ctx, w, h, params, info) {
-    var th = params.theta * Math.PI / 180;
-    var rampLen = 10;                                        // metres along slope
+  /* Sim 2: Inclined Plane — block on ramp */
+  function drawIncline(ctx, w, h, p, st) {
+    var th = rad(p.theta);
+    var rampLen = 10;
     var scaleX = (w * 0.78) / rampLen;
-    var scaleY = (h * 0.58) / Math.max(Math.sin(th), 0.05);
+    var scaleY = (h * 0.55) / Math.max(Math.sin(th), 0.05);
     var scale = Math.min(scaleX, scaleY);
     var gx = w * 0.06, gy = h * 0.86;
 
     var topX = gx, topY = gy - rampLen * Math.sin(th) * scale;
     var botX = gx + rampLen * Math.cos(th) * scale, botY = gy;
 
-    /* wedge fill */
-    ctx.fillStyle = '#1A1A1A';
-    ctx.beginPath(); ctx.moveTo(topX, topY); ctx.lineTo(botX, botY); ctx.lineTo(topX, gy); ctx.closePath(); ctx.fill();
+    /* wedge */
+    ctx.fillStyle = COL.dark;
+    ctx.beginPath(); ctx.moveTo(topX,topY); ctx.lineTo(botX,botY); ctx.lineTo(topX,gy); ctx.closePath(); ctx.fill();
 
-    /* ground line */
     drawGround(ctx, w, gy);
 
-    /* ramp surface */
+    /* ramp */
     ctx.strokeStyle = COL.yellow; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(topX, topY); ctx.lineTo(botX, botY); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(topX,topY); ctx.lineTo(botX,botY); ctx.stroke();
 
     /* angle arc */
     ctx.strokeStyle = COL.grey; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.arc(topX, topY, 30, 0, th); ctx.stroke();
+    ctx.beginPath(); ctx.arc(topX, topY, 28, 0, th); ctx.stroke();
 
-    /* block */
-    var bs = Math.max(scale * 0.7, 14);
-    var ss = info.s || 0;
+    /* block on ramp */
+    var bs = Math.max(scale * 0.6, 14);
+    var ss = Math.min(st.s || 0, rampLen);
     var px = topX + ss * scale * Math.cos(th);
-    var pyPos = topY + ss * scale * Math.sin(th);
-    var cx = px + Math.sin(th) * bs / 2;
-    var cy = pyPos - Math.cos(th) * bs / 2;
-    ctx.save(); ctx.translate(cx, cy); ctx.rotate(th);
-    ctx.fillStyle = COL.yellow; ctx.fillRect(-bs / 2, -bs / 2, bs, bs);
+    var py = topY + ss * scale * Math.sin(th);
+    var cx = px + Math.sin(th) * bs/2;
+    var cy = py - Math.cos(th) * bs/2;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(th);
+    ctx.fillStyle = COL.yellow;
+    ctx.fillRect(-bs/2, -bs/2, bs, bs);
     ctx.restore();
 
-    if (info.msg) {
-      ctx.fillStyle = COL.yellow; ctx.font = 'bold 12px system-ui, sans-serif';
-      ctx.fillText(info.msg, 10, 22);
+    /* friction message */
+    var phys = inclinePhysics(p.theta, p.mu);
+    if (!phys.moving) {
+      ctx.fillStyle = COL.yellow; ctx.font = 'bold 13px system-ui';
+      ctx.fillText('Friction বেশি, block নড়ে না', 12, 24);
     }
   }
 
-  /* ---- Draw Projectile --------------------------------------------------- */
-  function drawProj(ctx, w, h, run) {
-    var info = run.info;
-    var R = Math.max(info.R, 0.5), H = Math.max(info.H, 0.5);
+  /* Sim 3: Projectile — parabolic trajectory */
+  function drawProj(ctx, w, h, p, st) {
+    var phys = projectilePhysics(p.v, p.theta, st.t || 0);
+    var R = Math.max(phys.R, 0.5), H = Math.max(phys.H, 0.5);
     var ground = h * 0.86, x0 = w * 0.07;
-    var sx = (w * 0.86) / R;
-    var sy = (h * 0.68) / H;
-    var sc = Math.min(sx, sy);                               // scale to fit
+    var sx = (w * 0.86) / R, sy = (h * 0.68) / H;
+    var sc = Math.min(sx, sy);
 
     drawGround(ctx, w, ground);
 
     /* range marker */
-    ctx.fillStyle = COL.grey; ctx.font = '12px system-ui, sans-serif';
-    ctx.fillText('R', x0 + R * sc - 5, ground + 16);
-    ctx.fillRect(x0 + R * sc - 1, ground - 10, 2, 10);
+    ctx.fillStyle = COL.grey; ctx.font = '12px system-ui';
+    ctx.fillText('R', x0 + R*sc - 5, ground+18);
+    ctx.fillRect(x0 + R*sc - 1, ground-10, 2, 10);
 
-    /* trail */
-    if (run.trail.length > 1) {
-      ctx.strokeStyle = COL.yellow; ctx.lineWidth = 2; ctx.beginPath();
-      run.trail.forEach(function (pt, i) {
-        var X = x0 + pt[0] * sc, Y = ground - pt[1] * sc;
-        i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
+    /* trajectory trail */
+    if (st.trail && st.trail.length > 1) {
+      ctx.strokeStyle = COL.yellow; ctx.lineWidth = 2;
+      ctx.beginPath();
+      st.trail.forEach(function(pt, i) {
+        var X = x0 + pt[0]*sc, Y = ground - pt[1]*sc;
+        i === 0 ? ctx.moveTo(X,Y) : ctx.lineTo(X,Y);
       });
       ctx.stroke();
     }
 
     /* ball */
+    var bx = x0 + phys.x * sc, by = ground - phys.y * sc;
     ctx.fillStyle = COL.yellow;
-    var bx = x0 + (info.x || 0) * sc, by = ground - (info.y || 0) * sc;
-    ctx.beginPath(); ctx.arc(bx, by, Math.max(w * 0.014, 6), 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(bx, by, Math.max(w*0.015, 7), 0, Math.PI*2); ctx.fill();
   }
 
-  /* ---- Mount one simulation card ------------------------------------------ */
+  /* ---- MOUNT FUNCTION ---- */
   function mount(cfg) {
     var root = document.getElementById(cfg.id);
     if (!root) return;
@@ -230,27 +245,35 @@
     root.className = 'sim-slot';
 
     var params = {};
-    cfg.ranges.forEach(function (r) { params[r.key] = cfg.defaults[r.key]; });
+    cfg.ranges.forEach(function(r) { params[r.key] = cfg.defaults[r.key]; });
 
-    var st = null;                       /* Python side state */
+    /* State */
+    var st = { x:0, s:0, v:0, t:0, done:false, trail:[] };
     var running = false;
-    var trail = [];                      /* projectile trail points */
-    var lastFrameTime = performance.now();
+    var lastTime = performance.now();
+    var animId = null;
+    var canvas, ctx;
 
-    /* --- Heading --- */
+    /* Loading state */
+    var loader = document.createElement('div');
+    loader.className = 'sim-loading';
+    loader.textContent = 'Loading simulation...';
+    root.appendChild(loader);
+
+    /* Title */
     var h3 = document.createElement('h3');
-    h3.id = cfg.id + '-title';
+    h3.id = cfg.id+'-title';
     h3.textContent = cfg.title;
     root.appendChild(h3);
     root.setAttribute('aria-labelledby', h3.id);
 
-    /* --- Chapter label --- */
+    /* Chapter */
     var chap = document.createElement('p');
     chap.className = 'sim-chapter';
     chap.textContent = cfg.chapter;
     root.appendChild(chap);
 
-    /* --- Formula box (above simulation) --- */
+    /* Formula box */
     var frmBox = document.createElement('div');
     frmBox.className = 'sim-formula';
     var fmMain = document.createElement('div');
@@ -258,18 +281,18 @@
     fmMain.textContent = cfg.formula;
     frmBox.appendChild(fmMain);
     var givenEl = document.createElement('p'); givenEl.className = 'sim-line';
-    var calcEl  = document.createElement('p'); calcEl.className  = 'sim-line';
-    var ansEl   = document.createElement('p'); ansEl.className   = 'sim-line sim-answer';
+    var calcEl = document.createElement('p'); calcEl.className = 'sim-line';
+    var ansEl = document.createElement('p'); ansEl.className = 'sim-line sim-answer';
     frmBox.appendChild(givenEl);
     frmBox.appendChild(calcEl);
     if (cfg.kind === 'work') frmBox.appendChild(ansEl);
     root.appendChild(frmBox);
 
-    /* --- Controls (below formula) --- */
+    /* Controls */
     var ctrls = document.createElement('div');
     ctrls.className = 'sim-controls';
     var inputs = [];
-    cfg.ranges.forEach(function (r) {
+    cfg.ranges.forEach(function(r) {
       var lbl = document.createElement('label');
       lbl.className = 'sim-control';
       var sp = document.createElement('span');
@@ -279,11 +302,11 @@
       inp.value = String(params[r.key]);
       inp.disabled = true;
       inp.setAttribute('aria-label', r.label);
-      var showVal = function () {
-        sp.textContent = r.label + ': ' + params[r.key] + (r.unit ? ' ' + r.unit : '');
+      var showVal = function() {
+        sp.textContent = r.label + ': ' + params[r.key] + (r.unit ? ' '+r.unit : '');
       };
       showVal();
-      inp.addEventListener('input', function () {
+      inp.addEventListener('input', function() {
         params[r.key] = parseFloat(inp.value);
         showVal();
         resetState();
@@ -295,17 +318,16 @@
     });
     root.appendChild(ctrls);
 
-    /* --- Canvas (below controls) --- */
-    var canvas = document.createElement('canvas');
-    canvas.className = 'sim-canvas-wrap';
+    /* Canvas */
+    canvas = document.createElement('canvas');
     canvas.style.width = '100%';
-    canvas.style.height = '260px';
+    canvas.style.height = '320px';
     canvas.style.display = 'block';
     canvas.setAttribute('role', 'img');
     canvas.setAttribute('aria-label', cfg.title + ' demonstration');
     root.appendChild(canvas);
 
-    /* --- Live readout --- */
+    /* Live readout */
     var liveEl = document.createElement('p');
     liveEl.className = 'sim-live';
     liveEl.setAttribute('aria-live', 'polite');
@@ -314,7 +336,7 @@
     root.appendChild(liveEl);
     root.appendChild(msgEl);
 
-    /* --- Toolbar (Play / Pause / Reset) --- */
+    /* Toolbar */
     var tb = document.createElement('div');
     tb.className = 'sim-toolbar';
     var playBtn = document.createElement('button');
@@ -331,111 +353,108 @@
     tb.appendChild(resetBtn);
     root.appendChild(tb);
 
-    /* --- Note --- */
+    /* Note */
     var note = document.createElement('p');
     note.className = 'sim-note';
     note.textContent = 'Concept Preview — Final book version will be full chapter-wise';
     root.appendChild(note);
 
     /* ---- State management ---- */
-    function initState() {
-      if (cfg.kind === 'work')     return { x: 0, done: false };
-      if (cfg.kind === 'incline')  return { s: 0, v: 0, done: false };
-      if (cfg.kind === 'projectile') return { t: 0, done: false };
-    }
-
     function resetState() {
-      st = initState();
-      trail = [];
+      st = { x:0, s:0, v:0, t:0, done:false, trail:[] };
       running = false;
       updateUI();
-    }
-
-    /* One physics step called from Python */
-    function tickPython() {
-      var pj = JSON.stringify(params);
-      if (!st) st = initState();
-      if (cfg.kind === 'work') {
-        st.done = false;
-        var res = engine.simulate_work({ state: st, F: params.F, S: params.S, theta: params.theta });
-        Object.assign(st, res);
-      } else if (cfg.kind === 'incline') {
-        var res = engine.simulate_incline({ state: st, theta: params.theta, mu: params.mu });
-        Object.assign(st, res);
-      } else if (cfg.kind === 'projectile') {
-        var res = engine.simulate_projectile({ t: st.t || 0, v: params.v, theta: params.theta });
-        st = { t: res.t, x: res.x, y: res.y, done: res.done };
-        trail.push([res.x, res.y]);
-      }
+      render();
     }
 
     function updateUI() {
-      if (!st || !engine) return;
-      var s = st, p = params;
+      var p = params;
       if (cfg.kind === 'work') {
-        var W = p.F * p.S * Math.cos(p.theta * Math.PI / 180);
-        givenEl.textContent = 'Given: F=' + p.F + ' N · S=' + p.S + ' m · θ=' + p.theta + '°';
-        calcEl.textContent = 'W = ' + p.F + '×' + p.S + '×cos' + p.theta + '°';
-        ansEl.textContent = 'Answer: ' + Math.abs(W).toFixed(0) + ' J';
-        liveEl.textContent = 'Block moved ' + Math.min(s.x || 0, p.S).toFixed(2) + ' of ' + p.S + ' m';
-        msgEl.textContent = '';
+        var phys = workPhysics(p.F, p.S, p.theta);
+        givenEl.textContent = 'Given: F='+p.F+'N · S='+p.S+'m · θ='+p.theta+'°';
+        calcEl.textContent = 'W = '+p.F+'×'+p.S+'×cos'+p.theta+'°';
+        ansEl.textContent = 'Answer: '+Math.abs(phys.W).toFixed(0)+' J';
+        liveEl.textContent = 'Block moved '+(st.x||0).toFixed(2)+' of '+p.S+' m';
+        msgEl.textContent = !phys.moving && p.S > 0 ? 'Force শূন্য, block নড়ে না' : '';
       } else if (cfg.kind === 'incline') {
-        var a = 9.8 * (Math.sin(p.theta * Math.PI / 180) - p.mu * Math.cos(p.theta * Math.PI / 180));
-        givenEl.textContent = 'Given: θ=' + p.theta + '° · m=' + p.m + ' kg · μ=' + p.mu;
-        calcEl.textContent = 'a = ' + a.toFixed(2) + ' m/s²';
-        liveEl.textContent = 'v = ' + (s.v || 0).toFixed(2) + ' m/s';
-        msgEl.textContent = a <= 1e-6 ? 'Friction বেসি, block নড়ে না' : '';
+        var phys = inclinePhysics(p.theta, p.mu);
+        givenEl.textContent = 'Given: θ='+p.theta+'° · m='+p.m+'kg · μ='+p.mu;
+        calcEl.textContent = 'a = '+phys.a.toFixed(2)+' m/s²';
+        liveEl.textContent = 'v = '+(st.v||0).toFixed(2)+' m/s · s = '+(st.s||0).toFixed(2)+' m';
+        msgEl.textContent = !phys.moving ? 'Friction বেসি, block নড়ে না' : '';
       } else {
-        var R = p.v * p.v * Math.sin(2 * p.theta * Math.PI / 180) / 9.8;
-        var Hmax = Math.pow(p.v * Math.sin(p.theta * Math.PI / 180), 2) / (2 * 9.8);
-        givenEl.textContent = 'Given: v=' + p.v + ' m/s · θ=' + p.theta + '°';
-        calcEl.textContent = 'Range R = ' + R.toFixed(2) + ' m · Max Height = ' + Hmax.toFixed(2) + ' m';
-        liveEl.textContent = 'x=' + (s.x || 0).toFixed(1) + 'm · y=' + (s.y || 0).toFixed(1) + 'm';
+        var phys = projectilePhysics(p.v, p.theta, st.t||0);
+        givenEl.textContent = 'Given: v='+p.v+'m/s · θ='+p.theta+'°';
+        calcEl.textContent = 'Range R = '+phys.R.toFixed(2)+'m · Max Height = '+phys.H.toFixed(2)+'m';
+        liveEl.textContent = 'x='+phys.x.toFixed(1)+'m · y='+phys.y.toFixed(1)+'m';
         msgEl.textContent = '';
       }
       playBtn.textContent = running ? 'Pause' : 'Play';
     }
 
     function render() {
-      if (!canvas.offsetParent) return;                   // hidden — skip
-      var c = fit(canvas);
-      if (cfg.kind === 'work')      drawWork(c.ctx, c.w, c.h, params, st);
+      if (!canvas.offsetParent) return;
+      var c = fitCanvas(canvas);
+      if (cfg.kind === 'work') drawWork(c.ctx, c.w, c.h, params, st);
       else if (cfg.kind === 'incline') drawIncline(c.ctx, c.w, c.h, params, st);
-      else                           drawProj(c.ctx, c.w, c.h, {info: st, trail: trail});
+      else drawProj(c.ctx, c.w, c.h, params, st);
     }
 
-    playBtn.addEventListener('click', function () {
-      if (!engine) return;
-      if (st && st.done) resetState();
+    function tick(now) {
+      var dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+      if (!running) { render(); return; }
+
+      var p = params;
+      if (cfg.kind === 'work') {
+        var phys = workPhysics(p.F, p.S, p.theta);
+        if (phys.moving && !st.done) {
+          st.x += phys.acc * dt;
+          if (st.x >= p.S) { st.x = p.S; st.done = true; running = false; }
+          st.trail.push(st.x);
+        }
+      } else if (cfg.kind === 'incline') {
+        var phys = inclinePhysics(p.theta, p.mu);
+        if (phys.moving && !st.done) {
+          st.v += phys.a * dt;
+          st.s += st.v * dt;
+          if (st.s >= 10) { st.s = 10; st.done = true; running = false; }
+        }
+      } else {
+        st.t += dt;
+        var phys = projectilePhysics(p.v, p.theta, st.t);
+        st.trail.push([phys.x, phys.y]);
+        if (phys.done) { st.done = true; running = false; }
+      }
+      updateUI();
+      render();
+      if (running) animId = requestAnimationFrame(tick);
+    }
+
+    playBtn.addEventListener('click', function() {
+      if (st.done) resetState();
       running = !running;
+      if (running) {
+        lastTime = performance.now();
+        animId = requestAnimationFrame(tick);
+      }
       updateUI();
     });
-    resetBtn.addEventListener('click', resetState);
 
-    /* Animation loop */
-    function loop(now) {
-      var dt = Math.min((now - lastFrameTime) / 1000, 0.05);
-      lastFrameTime = now;
-      if (engine && running) {
-        tickPython();
-        updateUI();
-      }
-      render();
-      requestAnimationFrame(loop);
-    }
-
-    /* Start up */
-    loadEngine().then(function () {
-      inputs.forEach(function (i) { i.disabled = false; });
-      playBtn.disabled = false;
-      resetBtn.disabled = false;
+    resetBtn.addEventListener('click', function() {
+      if (animId) cancelAnimationFrame(animId);
       resetState();
-      lastFrameTime = performance.now();
-      requestAnimationFrame(loop);
-    }).catch(function (err) {
-      msgEl.textContent = 'Physics engine could not load. Check your internet connection and try again.';
-      console.error('[KINETIC sim]', err);
     });
+
+    /* Hide loader, enable controls */
+    inputs.forEach(function(i) { i.disabled = false; });
+    playBtn.disabled = false;
+    resetBtn.disabled = false;
+    loader.style.display = 'none';
+
+    /* Initial render */
+    updateUI();
+    render();
   }
 
   /* Boot */
